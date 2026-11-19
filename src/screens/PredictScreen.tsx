@@ -3,10 +3,10 @@ import { useUi } from '../App';
 import { Card, ConfidenceBadge, GpsBadge, Screen, StatePill } from '../components/ui';
 import { bandFor } from '../lib/bands';
 import { fmtDist, fmtKmh } from '../lib/format';
-import { headingFresh, lightsAhead, locateOnRoads, type AheadLight } from '../lib/locate';
+import { headingFresh, lightsAhead, lightsAheadByHeading, locateOnRoads, type AheadLight } from '../lib/locate';
 import type { Fit } from '../lib/model/fit';
 import { formatCountdown, predictAt, type StateAt } from '../lib/model/predict';
-import { DIR_ARROW, directionFromHeading, directionLabel, orderedLights } from '../lib/road';
+import { DIR_ARROW, directionLabel, orderedLights } from '../lib/road';
 import { getFit, groupObservations } from '../lib/signals';
 import type { Direction, Light, Road } from '../lib/types';
 import { href, navigate } from '../router';
@@ -61,15 +61,10 @@ export function PredictScreen() {
   const onRoad = pos && pos.lateral <= 150;
   const moving = (geo.speed ?? 0) >= MOVING;
 
-  let dir: Direction | null = dirOverride === 'auto' ? null : dirOverride;
-  if (!dir && onRoad && geo.heading != null && headingFresh(geo.headingAt, now)) dir = directionFromHeading(pos.bearing, geo.heading);
+  const headingOk = geo.heading != null && headingFresh(geo.headingAt, now);
 
-  const road: Road | undefined = onRoad ? pos.road : roads[0];
-  const chain = road ? orderedLights(lights, road.id) : [];
-  const shownDir: Direction = dir ?? 'fwd';
-
-  const rowFor = (light: Light, distance: number | null): Row => {
-    const fit = getFit(groups, light.id, shownDir, band.id, settings);
+  const rowFor = (light: Light, dir: Direction, distance: number | null): Row => {
+    const fit = getFit(groups, light.id, dir, band.id, settings);
     const eta = distance != null && moving && geo.speed ? distance / geo.speed : null;
     return {
       light,
@@ -81,11 +76,22 @@ export function PredictScreen() {
     };
   };
 
+  // Which lights are ahead: from your real heading when there is one (robust to light order and bends);
+  // from the road's light order if you've only picked a direction; otherwise every light, no distances.
+  let ahead: AheadLight[] | null = null;
+  if (fix && onRoad && headingOk) ahead = lightsAheadByHeading(lights, roads, fix, geo.heading!, settings.passBufferM, dirOverride);
+  else if (onRoad && dirOverride !== 'auto') ahead = lightsAhead(pos, dirOverride, settings.passBufferM);
+
+  const road: Road | undefined = ahead?.[0]?.road ?? (onRoad ? pos.road : roads[0]);
+  const chain = road ? orderedLights(lights, road.id) : [];
+  const shownDir: Direction = ahead?.[0]?.dir ?? (dirOverride === 'auto' ? 'fwd' : dirOverride);
+  const dir: Direction | null = ahead ? shownDir : null;
+
   let rows: Row[];
-  if (onRoad && dir) rows = lightsAhead(pos, dir).map((a: AheadLight) => rowFor(a.light, a.distance));
+  if (ahead) rows = ahead.map((a) => rowFor(a.light, a.dir, a.distance));
   else {
     const ordered = shownDir === 'fwd' ? chain : [...chain].reverse();
-    rows = ordered.filter((l) => l.directions[shownDir]).map((l) => rowFor(l, null));
+    rows = ordered.filter((l) => l.directions[shownDir]).map((l) => rowFor(l, shownDir, null));
   }
   const [next, ...rest] = rows;
 
@@ -176,7 +182,7 @@ function NextCard({ row, moving }: { row: Row; moving: boolean }) {
         <div className="t-label">Next light</div>
         <div className="flex items-baseline justify-between gap-3">
           <div className="t-hero min-w-0 text-3xl font-extrabold break-words">{light.name}</div>
-          {distance != null && <div className="t-hero tabular shrink-0 text-2xl font-black">{fmtDist(distance)}</div>}
+          {distance != null && <div className="t-hero tabular shrink-0 text-2xl font-black">{distance === 0 ? 'At light' : fmtDist(distance)}</div>}
         </div>
         <div className="mt-1 flex items-center justify-between gap-2">
           <ConfidenceBadge confidence={fit.confidence} status={fit.status} />

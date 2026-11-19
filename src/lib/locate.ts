@@ -1,4 +1,4 @@
-import { distanceM, type LatLng } from './geo';
+import { angleDiff, bearingDeg, distanceM, type LatLng } from './geo';
 import { directionFromHeading, orderedLights, projectOntoRoad, tangentAt, type RoadPosition } from './road';
 import type { Direction, Light, Road } from './types';
 
@@ -69,17 +69,66 @@ export function locateOnRoads(lights: Light[], roads: Road[], p: LatLng): RoadPo
 export interface AheadLight {
   light: Light;
   index: number;
-  /** Along-road distance from you, metres. */
+  road: Road;
+  chain: Light[];
+  /** Your direction of travel as seen by this light (which of its two signals applies). */
+  dir: Direction;
+  /** Distance still to go, metres. 0 once you're at or past the pin. */
   distance: number;
+  /** Signed distance along your heading: negative for a light you've just passed. Used for ordering. */
+  along: number;
 }
 
-/** Lights still ahead in a direction, nearest first. A light stays "ahead" until you're 10 m past it. */
-export function lightsAhead(pos: RoadPosition, dir: Direction): AheadLight[] {
+/** How far ahead of your heading a light may be off-axis and still count as ahead (bends, lane offset). */
+const AHEAD_CONE_DEG = 75;
+const MAX_LOOKAHEAD_M = 5000;
+
+/**
+ * Lights ahead of you, nearest first, judged from your actual heading and each light's position.
+ * This does not depend on the lights' order along the road, so a mis-ordered light or a bend between
+ * pins can't make a light behind you look ahead. A light you've passed stays first ("current") until
+ * you're `passBufferM` beyond its pin, because pins are often a few metres before the stop line.
+ */
+export function lightsAheadByHeading(
+  lights: Light[],
+  roads: Road[],
+  me: LatLng,
+  heading: number,
+  passBufferM: number,
+  override: DirOverride,
+): AheadLight[] {
+  const out: AheadLight[] = [];
+  for (const road of roads) {
+    const chain = orderedLights(lights, road.id);
+    chain.forEach((light, index) => {
+      const d = distanceM(me, light);
+      if (d > MAX_LOOKAHEAD_M) return;
+      const off = angleDiff(heading, bearingDeg(me, light));
+      if (off > AHEAD_CONE_DEG && d > passBufferM) return;
+      const along = d * Math.cos((off * Math.PI) / 180);
+      if (along < -passBufferM) return;
+      // Same rule Capture uses to label taps, so predictions read the matching signal.
+      let dir: Direction;
+      if (override !== 'auto') dir = override;
+      else {
+        const tangent = tangentAt(chain, index);
+        if (tangent != null) dir = directionFromHeading(tangent, heading);
+        else dir = light.directions.fwd ? 'fwd' : 'rev';
+      }
+      if (!light.directions[dir]) return;
+      out.push({ light, index, road, chain, dir, distance: along <= 0 ? 0 : d, along });
+    });
+  }
+  return out.sort((a, b) => a.along - b.along);
+}
+
+/** Fallback when there's no heading yet but you've picked a direction: order along the road's chain. */
+export function lightsAhead(pos: RoadPosition, dir: Direction, passBufferM: number): AheadLight[] {
   const out: AheadLight[] = [];
   pos.chain.forEach((light, index) => {
     if (!light.directions[dir]) return;
     const d = dir === 'fwd' ? pos.lightAlong[index] - pos.along : pos.along - pos.lightAlong[index];
-    if (d > -10) out.push({ light, index, distance: Math.max(0, d) });
+    if (d > -passBufferM) out.push({ light, index, road: pos.road, chain: pos.chain, dir, distance: Math.max(0, d), along: d });
   });
-  return out.sort((a, b) => a.distance - b.distance);
+  return out.sort((a, b) => a.along - b.along);
 }

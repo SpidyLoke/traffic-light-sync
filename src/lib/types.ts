@@ -72,6 +72,8 @@ export interface TimeBand {
 
 export interface Settings {
   snapRadiusM: number;
+  /** A light stays "current" on Predict until you're this far past its pin (pins sit before the stop line). */
+  passBufferM: number;
   /** Tolerance (s) for reaction time when matching observations to a model. */
   toleranceS: number;
   /** Typical delay (s) between a light changing and your tap. Subtracted from "Just turned" taps. */
@@ -110,6 +112,7 @@ export const DEFAULT_BANDS: TimeBand[] = [
 
 export const DEFAULT_SETTINGS: Settings = {
   snapRadiusM: 50,
+  passBufferM: 30,
   toleranceS: 2,
   reactionLagS: 0.5,
   minCycleS: 30,

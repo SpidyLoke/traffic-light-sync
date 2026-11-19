@@ -160,6 +160,14 @@ export function SettingsScreen() {
         <div className="space-y-3">
           <NumberSetting label="Snap radius (m)" hint="Taps further than this from every light are ignored." value={settings.snapRadiusM} min={5} max={500} onChange={(v) => set({ snapRadiusM: v })} />
           <NumberSetting
+            label="Keep a light current after passing its pin (m)"
+            hint="Pins usually sit a few metres before the stop line. Predict keeps showing a light until you're this far past its pin."
+            value={settings.passBufferM}
+            min={0}
+            max={200}
+            onChange={(v) => set({ passBufferM: v })}
+          />
+          <NumberSetting
             label="Reaction tolerance (s)"
             hint="How far off a tap can be and still count as agreeing with a model."
             value={settings.toleranceS}
