@@ -80,7 +80,8 @@ export function useCapture(): CaptureController {
   };
 
   const tap = async (kind: ObservationKind, t: number, x: number, y: number) => {
-    if (lastTap.current && lastTap.current.kind === kind && t - lastTap.current.t < 1200) return; // double tap
+    // A light can't change the same way twice in a few seconds: a repeat this soon is a double tap.
+    if (lastTap.current && lastTap.current.kind === kind && t - lastTap.current.t < 5000) return;
     lastTap.current = { kind, t };
     if (!lights.length) return reject(kind, 'No lights registered yet. Add them on the Lights tab first.', 'error');
     const f = geo.fix;

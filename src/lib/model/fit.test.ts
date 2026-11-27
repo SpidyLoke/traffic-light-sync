@@ -120,3 +120,21 @@ describe('predictAt', () => {
     expect((red.inMin + red.inMax) / 2).toBeCloseTo(30, 0);
   });
 });
+
+describe('same-stop durations', () => {
+  it('rules out a cycle shorter than a red you watched', () => {
+    // Two anchors 3 h apart fit many cycles, including short ones, until a 118 s red is known.
+    const base = 1_760_000_000;
+    const obs: FitObservation[] = [
+      { id: 'a', kind: 'turnedGreen', t: base },
+      { id: 'b', kind: 'turnedGreen', t: base + 160 * 70 },
+      { id: 'c', kind: 'turnedGreen', t: base + 160 * 140 },
+      { id: 'd', kind: 'turnedRed', t: base + 160 * 140 + 42 },
+    ];
+    const without = fitSignal(obs, OPT);
+    const withRed = fitSignal(obs, OPT, [{ kind: 'red', s: 118 }, { kind: 'redAtLeast', s: 110 }]);
+    expect(without.alternatives.some((a) => a.cycle < 100)).toBe(true);
+    expect(withRed.cycle!).toBeGreaterThan(118);
+    expect(withRed.counts.intervals).toBe(2);
+  });
+});

@@ -171,13 +171,13 @@ function FitSummary({ fit, now }: { fit: Fit; now: number }) {
           />
           <Stat
             label="Fit"
-            value={`${fit.inliers}/${c.total}`}
+            value={`${fit.inliers}/${c.total + c.intervals}`}
             sub={`rms ${fit.rms!.toFixed(2)} s · ±${uncertaintyAt(fit, now / 1000).toFixed(1)} s now`}
           />
         </div>
       )}
       <div className="mt-3 text-sm text-muted">
-        {c.turnedGreen} just-green · {c.turnedRed} just-red · {c.alreadyGreen} already-green · {c.alreadyRed} already-red
+        {c.turnedGreen} just-green · {c.turnedRed} just-red · {c.alreadyGreen} already-green · {c.alreadyRed} already-red · {c.intervals} stop durations
       </div>
       {fit.alternatives.length > 0 && fit.status !== 'insufficient' && (
         <div className="mt-2 text-sm text-muted">

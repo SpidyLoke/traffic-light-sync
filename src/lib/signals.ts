@@ -1,5 +1,5 @@
 import { bandFor } from './bands';
-import { fitSignal, type Fit, type FitObservation, type FitOptions } from './model/fit';
+import { fitSignal, type Fit, type FitInterval, type FitObservation, type FitOptions } from './model/fit';
 import type { Direction, Observation, Settings, TimeBand } from './types';
 
 // A "signal" is one light seen from one direction of travel. Each signal gets an
@@ -19,6 +19,39 @@ export function toFitObs(o: Observation, s: Settings): FitObservation {
   return { id: o.id, kind: o.kind, t: o.t / 1000 - lag };
 }
 
+/** Taps at the same light and direction closer together than this belong to one stop. */
+const SAME_STOP_MS = 4 * 60 * 1000;
+
+/**
+ * Phase durations measured within single stops. For each change tap, look back through the same stop
+ * to the previous change (an exact phase length) or, failing that, the earliest "Already" tap of the
+ * opposite colour (a minimum). `obs` must all be one light and direction.
+ */
+export function deriveIntervals(obs: Observation[], s: Settings): FitInterval[] {
+  const sorted = [...obs].sort((a, b) => a.t - b.t);
+  const out: FitInterval[] = [];
+  const t = (o: Observation) => toFitObs(o, s).t;
+  sorted.forEach((o, j) => {
+    if (o.kind !== 'turnedGreen' && o.kind !== 'turnedRed') return;
+    const before = o.kind === 'turnedGreen' ? 'turnedRed' : 'turnedGreen';
+    const already = o.kind === 'turnedGreen' ? 'alreadyRed' : 'alreadyGreen';
+    let earliestAlready: Observation | null = null;
+    for (let i = j - 1; i >= 0; i--) {
+      const p = sorted[i];
+      if (sorted[i + 1].t - p.t > SAME_STOP_MS) break;
+      if (p.kind === before) {
+        out.push({ kind: o.kind === 'turnedGreen' ? 'red' : 'green', s: t(o) - t(p) });
+        return;
+      }
+      if (p.kind === o.kind) break; // an earlier identical change: a different cycle
+      if (p.kind === already) earliestAlready = p;
+    }
+    if (earliestAlready) out.push({ kind: o.kind === 'turnedGreen' ? 'redAtLeast' : 'greenAtLeast', s: t(o) - t(earliestAlready) });
+  });
+  // A gap shorter than a second is a double tap, not a phase.
+  return out.filter((k) => k.s >= 1);
+}
+
 const cache = new Map<string, { sig: string; fit: Fit }>();
 
 function cachedFit(key: string, obs: Observation[], s: Settings): Fit {
@@ -29,6 +62,7 @@ function cachedFit(key: string, obs: Observation[], s: Settings): Fit {
   const fit = fitSignal(
     obs.map((o) => toFitObs(o, s)),
     opt,
+    deriveIntervals(obs, s),
   );
   cache.set(key, { sig, fit });
   return fit;

@@ -22,6 +22,18 @@ export interface FitObservation {
   t: number;
 }
 
+/**
+ * Durations seen within one stop, from consecutive taps at the same light. The tap times are what
+ * they are, but the gap between two taps is a direct measurement of a phase length, which rules out
+ * cycles that a scatter of single taps would otherwise fit by chance (e.g. a 40 s cycle at a light
+ * whose red you watched last two minutes).
+ */
+export interface FitInterval {
+  /** red: "Just turned red" → "Just turned green". green: the reverse. *AtLeast: from an "Already" tap. */
+  kind: 'red' | 'green' | 'redAtLeast' | 'greenAtLeast';
+  s: number;
+}
+
 export interface FitOptions {
   minCycle: number;
   maxCycle: number;
@@ -47,7 +59,7 @@ export interface Fit {
   status: FitStatus;
   message: string;
   confidence: Confidence;
-  counts: { turnedGreen: number; turnedRed: number; alreadyGreen: number; alreadyRed: number; total: number };
+  counts: { turnedGreen: number; turnedRed: number; alreadyGreen: number; alreadyRed: number; intervals: number; total: number };
   cycle?: number;
   /** Half-width of the range of cycle lengths that fit equally well. */
   cycleUncertainty?: number;
@@ -196,7 +208,12 @@ interface Eval {
   details: ObsDetail[];
 }
 
-function evaluate(C: number, obs: FitObservation[], tol: number, withDetails: boolean): Eval | null {
+const median = (xs: number[]) => {
+  const a = [...xs].sort((x, y) => x - y);
+  return a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
+};
+
+function evaluate(C: number, obs: FitObservation[], tol: number, withDetails: boolean, intervals: FitInterval[] = []): Eval | null {
   const tg = obs.filter((o) => o.kind === 'turnedGreen');
   const tr = obs.filter((o) => o.kind === 'turnedRed');
   const checks = obs.filter((o) => o.kind === 'alreadyGreen' || o.kind === 'alreadyRed');
@@ -238,6 +255,31 @@ function evaluate(C: number, obs: FitObservation[], tol: number, withDetails: bo
   // TypeScript can't see that both branches assign these.
   green = green!;
   greenRange = greenRange!;
+  // A red watched from start to finish pins the green length when no "Just turned red" tap does.
+  const fullReds = intervals.filter((k) => k.kind === 'red').map((k) => k.s);
+  if (!greenExact && fullReds.length) {
+    const g0 = C - median(fullReds);
+    if (g0 >= greenRange[0] - tol && g0 <= greenRange[1] + tol && g0 >= MIN_GREEN) {
+      greenRange = [Math.max(greenRange[0], g0 - tol), Math.min(greenRange[1], g0 + tol)];
+      if (greenRange[0] > greenRange[1]) greenRange = [g0, g0];
+      green = (greenRange[0] + greenRange[1]) / 2;
+    }
+  }
+  // Same-stop durations must fit the model's red (C − green) and green. Two taps' errors add up, hence 2×tol.
+  const redLo = C - greenRange[1];
+  const redHi = C - greenRange[0];
+  let intervalsOk = 0;
+  for (const k of intervals) {
+    const ok =
+      k.kind === 'red'
+        ? k.s >= redLo - 2 * tol && k.s <= redHi + 2 * tol
+        : k.kind === 'green'
+          ? k.s >= greenRange[0] - 2 * tol && k.s <= greenRange[1] + 2 * tol
+          : k.kind === 'redAtLeast'
+            ? redHi >= k.s - 2 * tol
+            : greenRange[1] >= k.s - 2 * tol;
+    if (ok) intervalsOk++;
+  }
   // Checks are judged against the whole plausible green range: consistent if any G in it works.
   let checksOk = 0;
   const checkOk = checkPhases.map((c) => {
@@ -252,7 +294,7 @@ function evaluate(C: number, obs: FitObservation[], tol: number, withDetails: bo
   const rms = anchors.length ? Math.sqrt(anchors.reduce((s, x) => s + x * x, 0) / anchors.length) : 0;
   const ev: Eval = {
     C,
-    score: g.inliers.length + trIn + checksOk,
+    score: g.inliers.length + trIn + checksOk + intervalsOk,
     ssr,
     offset,
     green,
@@ -311,14 +353,17 @@ function emptyFit(status: FitStatus, message: string, counts: Fit['counts']): Fi
   return { status, message, confidence: 'none', counts, alternatives: [], curve: [], details: [] };
 }
 
-export function fitSignal(obs: FitObservation[], opt: FitOptions): Fit {
+export function fitSignal(obs: FitObservation[], opt: FitOptions, intervals: FitInterval[] = []): Fit {
   const counts = {
     turnedGreen: obs.filter((o) => o.kind === 'turnedGreen').length,
     turnedRed: obs.filter((o) => o.kind === 'turnedRed').length,
     alreadyGreen: obs.filter((o) => o.kind === 'alreadyGreen').length,
     alreadyRed: obs.filter((o) => o.kind === 'alreadyRed').length,
+    intervals: intervals.length,
     total: obs.length,
   };
+  // Every tap and every same-stop duration is one piece of evidence the model must explain.
+  const evidence = counts.total + counts.intervals;
   if (!(opt.minCycle < opt.maxCycle) || !(opt.step > 0)) {
     return emptyFit('insufficient', 'Cycle search range is empty: set Min cycle below Max cycle under More.', counts);
   }
@@ -336,14 +381,14 @@ export function fitSignal(obs: FitObservation[], opt: FitOptions): Fit {
   const evals: Eval[] = [];
   const curve: { cycle: number; score: number }[] = [];
   for (const C of grid) {
-    const e = evaluate(C, obs, tol, false);
+    const e = evaluate(C, obs, tol, false, intervals);
     if (e) {
       evals.push(e);
-      curve.push({ cycle: C, score: e.score / counts.total });
+      curve.push({ cycle: C, score: e.score / evidence });
     }
   }
   for (const C of extra) {
-    const e = evaluate(C, obs, tol, false);
+    const e = evaluate(C, obs, tol, false, intervals);
     if (e) evals.push(e);
   }
   if (!evals.length) return emptyFit('insufficient', 'Not enough data.', counts);
@@ -360,7 +405,7 @@ export function fitSignal(obs: FitObservation[], opt: FitOptions): Fit {
   const span = Math.max(opt.step, 0.5);
   for (let c = best.C - span; c <= best.C + span + 1e-9; c += 0.01) {
     if (c < opt.minCycle - 1e-9 || c > opt.maxCycle + 1e-9) continue;
-    const e = evaluate(Math.round(c * 1000) / 1000, obs, tol, false);
+    const e = evaluate(Math.round(c * 1000) / 1000, obs, tol, false, intervals);
     if (!e || e.score < best.score) continue;
     if (e.score > best.score) {
       // Found strictly better nearby: restart the range from it.
@@ -378,14 +423,14 @@ export function fitSignal(obs: FitObservation[], opt: FitOptions): Fit {
     lo = hi = refined.C;
     const centre = refined.C;
     for (let c = centre - 0.012; c <= centre + 0.012 + 1e-12; c += 0.0002) {
-      const e = evaluate(c, obs, tol, false);
+      const e = evaluate(c, obs, tol, false, intervals);
       if (!e || e.score < best.score) continue;
       lo = Math.min(lo, c);
       hi = Math.max(hi, c);
       if (e.score > refined.score || (e.score === refined.score && e.ssr < refined.ssr)) refined = e;
     }
   }
-  const final = evaluate(refined.C, obs, tol, true)!;
+  const final = evaluate(refined.C, obs, tol, true, intervals)!;
   const cycleUncertainty = Math.max(0.0002, (hi - lo) / 2);
 
   // Distinct alternative peaks: best score among candidates more than 1 s away from the winner
@@ -399,7 +444,7 @@ export function fitSignal(obs: FitObservation[], opt: FitOptions): Fit {
     if (alternatives.length >= 5) break;
   }
 
-  const fitFraction = final.score / counts.total;
+  const fitFraction = final.score / evidence;
   const tgShare = final.tgIn / counts.turnedGreen;
   const lastAnchor = Math.max(
     ...final.details.filter((d) => d.consistent && (d.kind === 'turnedGreen' || d.kind === 'turnedRed')).map((d) => d.t),
